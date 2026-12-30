@@ -2184,6 +2184,10 @@ await expect(page).toHaveScreenshot('dashboard.png', {
         if (res.ok) return res;
         const bodyText = await res.text();
         lastError = `HTTP ${res.status}: ${bodyText}`;
+        const isHardQuota = res.status === 429 && /exceeded your current quota|check your plan and billing|limit:\s*0/i.test(bodyText);
+        if (isHardQuota) {
+          throw new Error(lastError);
+        }
         if (res.status === 429 || res.status >= 500) {
           if (i < maxRetries - 1) {
             await new Promise(r => setTimeout(r, delay));
@@ -2271,11 +2275,53 @@ await expect(page).toHaveScreenshot('dashboard.png', {
           };
         }
 
-        const response = await fetchWithBackoff(apiUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
+        /* GROUNDING_FALLBACK_START */
+        const wantGrounding = localStorage.getItem('sdet_use_grounding') !== '0';
+        const directMode1Prompt = `Generate 6 to 8 high-value Senior SDET interview questions and detailed answers on the topic: "${topic}". Include practical Java, TypeScript, or Python code examples where relevant. Do not claim to have searched live web pages. Return ONLY a valid JSON array of objects with keys: "question" (string), "answer" (string), "code" (string, optional snippet or empty string).`;
+
+        if (!wantGrounding && payload && payload.tools) {
+          if (targetUrl) {
+            throw new Error('Could not read that URL directly via r.jina.ai, and Web Search Grounding is turned OFF. Use Mode 1 (Topic) or re-enable Web Search Grounding.');
+          }
+          delete payload.tools;
+          payload.contents = [{ parts: [{ text: directMode1Prompt }] }];
+          modeLabel = `Source: AI-Generated — Web Search OFF ("${topic}")`;
+          loadTxt.textContent = `Generating "${topic}" Q&As directly (Web Search Grounding OFF)...`;
+        }
+
+        let response;
+        try {
+          response = await fetchWithBackoff(apiUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+        } catch (groundErr) {
+          const gMsg = String(groundErr?.message || '');
+          const groundingRejected = !!(payload && payload.tools) && /HTTP (400|403|404|429)/.test(gMsg);
+          if (!groundingRejected) throw groundErr;
+          if (targetUrl) {
+            throw new Error(`Direct URL read failed and Google Search Grounding was rejected (${gMsg}). Switch to Mode 1 with Web Search Grounding unchecked.`);
+          }
+          loadTxt.textContent = 'Web Search Grounding rejected by quota/plan — retrying without web search...';
+          delete payload.tools;
+          payload.contents = [{ parts: [{ text: directMode1Prompt }] }];
+          modeLabel = `Source: AI-Generated — Search Grounding Fallback ("${topic}")`;
+          const stEl = document.getElementById('sdet-key-status');
+          if (stEl) {
+            stEl.textContent = 'Web Search Grounding failed on this key/model; retried directly without live web search. Uncheck Web Search Grounding to skip the first call.';
+          }
+          try {
+            response = await fetchWithBackoff(apiUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+            });
+          } catch (fbErr) {
+            throw new Error(`Fallback without Web Search Grounding also failed for model "${_mdl}" — check quota/billing in Google AI Studio. ${fbErr.message}`);
+          }
+        }
+        /* GROUNDING_FALLBACK_END */
 
         const result = await response.json();
         const candidate = result.candidates?.[0];
@@ -2617,9 +2663,26 @@ html.dark .fk-cx{background:rgba(245,158,11,.16);color:#fcd34d}
 (()=>{
   const K="sdet_gemini_api_key";
   const M="sdet_gemini_model";
+  const G="sdet_use_grounding";
   const DEF="gemini-3-flash-preview";
   const esc=s=>String(s||"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  function wrapModeLabel(){
+    const orig=window.updateFetchModeIndicator;
+    if(typeof orig==="function" && !orig._fkWrapped){
+      const wrapped=function(){
+        orig();
+        const urlVal=(document.getElementById("fetchUrlInput")?.value||"").trim();
+        const el=document.getElementById("fetchModeIndicator");
+        if(!urlVal && el && localStorage.getItem(G)==="0"){
+          el.innerHTML='Active Mode: <span class="font-bold text-amber-400">AI-Generated Q&amp;A (Web Search Grounding OFF)</span>';
+        }
+      };
+      wrapped._fkWrapped=true;
+      window.updateFetchModeIndicator=wrapped;
+    }
+  }
   function mount(){
+    wrapModeLabel();
     if(document.getElementById("sdet-byok-box")) return;
     const fetchBtn=[...document.querySelectorAll("button")].find(b=>/Fetch Latest Q&A/i.test(b.textContent||""));
     if(!fetchBtn) return;
@@ -2637,32 +2700,43 @@ html.dark .fk-cx{background:rgba(245,158,11,.16);color:#fcd34d}
       +'<button id="sdet-key-save" type="button" style="padding:7px 12px;border-radius:8px;border:0;background:#2563eb;color:#fff;font-weight:600;cursor:pointer">Save</button>'
       +'<button id="sdet-key-clear" type="button" style="padding:7px 10px;border-radius:8px;border:1px solid #475569;background:transparent;color:#cbd5e1;cursor:pointer">Clear</button>'
       +'<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" style="color:#93c5fd;text-decoration:underline;font-weight:600">Get free key</a>'
+      +'<label style="display:flex;align-items:center;gap:6px;font-weight:600;cursor:pointer;color:#e2e8f0;margin-left:auto"><input id="sdet-grounding-toggle" type="checkbox" style="accent-color:#3b82f6"/> Web Search Grounding</label>'
       +'<span id="sdet-key-status" style="width:100%;font-size:11.5px;color:#cbd5e1"></span>';
     row.parentElement.insertBefore(bar, row);
     const inp=document.getElementById("sdet-key-input");
     const minp=document.getElementById("sdet-model-input");
+    const gchk=document.getElementById("sdet-grounding-toggle");
     const dl=document.getElementById("sdet-model-list");
     const lbtn=document.getElementById("sdet-load-models");
     const st=document.getElementById("sdet-key-status");
     const paint=(msg)=>{
       const saved=(localStorage.getItem(K)||"").trim();
       const mdl=(localStorage.getItem(M)||DEF).trim();
+      const gOn=localStorage.getItem(G)!=="0";
       inp.value=saved;
       minp.value=mdl;
+      gchk.checked=gOn;
       st.textContent=msg || (saved
-        ? `Key saved in this browser only. Active model: ${mdl}`
+        ? `Key saved locally. Model: ${mdl} | Web Search Grounding: ${gOn?"ON (auto-falls back on quota error)":"OFF"}`
         : "No key saved yet. Enter a free Google AI Studio key to enable Live Fetcher.");
+      if(typeof window.updateFetchModeIndicator==="function") window.updateFetchModeIndicator();
+    };
+    gchk.onchange=()=>{
+      localStorage.setItem(G, gchk.checked?"1":"0");
+      paint(gchk.checked?"Web Search Grounding enabled (auto-falls back if quota rejects it).":"Web Search Grounding OFF — Mode 1 will generate Q&As directly without live search.");
     };
     document.getElementById("sdet-key-save").onclick=()=>{
       localStorage.setItem(K, inp.value.trim());
       const mv=minp.value.trim();
       if(mv) localStorage.setItem(M, mv); else localStorage.removeItem(M);
-      paint("Saved key and model in this browser only (never pushed to GitHub).");
+      localStorage.setItem(G, gchk.checked?"1":"0");
+      paint("Saved key, model, and grounding setting in this browser only.");
     };
     document.getElementById("sdet-key-clear").onclick=()=>{
       localStorage.removeItem(K);
       localStorage.removeItem(M);
-      paint("Cleared saved key and reset model to default.");
+      localStorage.removeItem(G);
+      paint("Cleared saved key, reset model to default, and re-enabled Web Search Grounding.");
     };
     lbtn.onclick=async()=>{
       const k=(inp.value || localStorage.getItem(K) || "").trim();
