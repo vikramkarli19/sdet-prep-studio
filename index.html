@@ -2178,17 +2178,22 @@ await expect(page).toHaveScreenshot('dashboard.png', {
 
     async function fetchWithBackoff(url, options, maxRetries = 3) {
       let delay = 1000;
+      let lastError = 'Request failed after retries.';
       for (let i = 0; i < maxRetries; i++) {
         const res = await fetch(url, options);
         if (res.ok) return res;
+        const bodyText = await res.text();
+        lastError = `HTTP ${res.status}: ${bodyText}`;
         if (res.status === 429 || res.status >= 500) {
-          await new Promise(r => setTimeout(r, delay));
-          delay *= 2;
+          if (i < maxRetries - 1) {
+            await new Promise(r => setTimeout(r, delay));
+            delay *= 2;
+          }
         } else {
-          throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+          throw new Error(lastError);
         }
       }
-      throw new Error('Request failed after retries.');
+      throw new Error(lastError);
     }
 
     async function fetchLatestQa() {
@@ -2214,10 +2219,14 @@ await expect(page).toHaveScreenshot('dashboard.png', {
 
       const apiKey = (localStorage.getItem("sdet_gemini_api_key") || "").trim();
         if (!apiKey) {
-            alert("Paste your free Google AI Studio Gemini API key in the box above and click Save Key.");
-            document.getElementById("sdet-key-input")?.focus();
-            return;
-        }
+        btn.disabled = false;
+        btn.classList.remove("opacity-60");
+        loadEl.classList.add("hidden");
+        errEl.textContent = "Paste your free Google AI Studio Gemini API key in the box above and click Save.";
+        errEl.classList.remove("hidden");
+        document.getElementById("sdet-key-input")?.focus();
+        return;
+      }
       const _mdl = (localStorage.getItem("sdet_gemini_model") || "gemini-3-flash-preview").trim();
         const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(_mdl)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
@@ -2607,6 +2616,9 @@ html.dark .fk-cx{background:rgba(245,158,11,.16);color:#fcd34d}
 <script>
 (()=>{
   const K="sdet_gemini_api_key";
+  const M="sdet_gemini_model";
+  const DEF="gemini-3-flash-preview";
+  const esc=s=>String(s||"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
   function mount(){
     if(document.getElementById("sdet-byok-box")) return;
     const fetchBtn=[...document.querySelectorAll("button")].find(b=>/Fetch Latest Q&A/i.test(b.textContent||""));
@@ -2616,22 +2628,66 @@ html.dark .fk-cx{background:rgba(245,158,11,.16);color:#fcd34d}
     const bar=document.createElement("div");
     bar.id="sdet-byok-box";
     bar.style.cssText="margin:12px 0;padding:12px 14px;border-radius:12px;border:1px solid rgba(99,102,241,.45);background:rgba(30,41,59,.92);color:#f1f5f9;font-size:12.5px;display:flex;flex-wrap:wrap;align-items:center;gap:8px";
-    bar.innerHTML='<span style="font-weight:700">Gemini API Key:</span>'
-      +'<input id="sdet-key-input" type="password" placeholder="Paste your free AIza... key (saved locally only)" style="flex:1;min-width:210px;padding:7px 10px;border-radius:8px;border:1px solid #475569;background:#0f172a;color:#f8fafc;font-size:12.5px"/>'
-      +'<button id="sdet-key-save" type="button" style="padding:7px 12px;border-radius:8px;border:0;background:#2563eb;color:#fff;font-weight:600;cursor:pointer">Save Key</button>'
+    bar.innerHTML='<span style="font-weight:700">Gemini Key:</span>'
+      +'<input id="sdet-key-input" type="password" placeholder="Paste AIza... key (local only)" style="flex:2;min-width:190px;padding:7px 10px;border-radius:8px;border:1px solid #475569;background:#0f172a;color:#f8fafc;font-size:12.5px"/>'
+      +'<span style="font-weight:700">Model:</span>'
+      +'<input id="sdet-model-input" list="sdet-model-list" placeholder="gemini-3-flash-preview" style="flex:1;min-width:170px;padding:7px 10px;border-radius:8px;border:1px solid #475569;background:#0f172a;color:#f8fafc;font-size:12.5px"/>'
+      +'<datalist id="sdet-model-list"></datalist>'
+      +'<button id="sdet-load-models" type="button" style="padding:7px 10px;border-radius:8px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-weight:600;cursor:pointer">Load Models</button>'
+      +'<button id="sdet-key-save" type="button" style="padding:7px 12px;border-radius:8px;border:0;background:#2563eb;color:#fff;font-weight:600;cursor:pointer">Save</button>'
       +'<button id="sdet-key-clear" type="button" style="padding:7px 10px;border-radius:8px;border:1px solid #475569;background:transparent;color:#cbd5e1;cursor:pointer">Clear</button>'
       +'<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" style="color:#93c5fd;text-decoration:underline;font-weight:600">Get free key</a>'
       +'<span id="sdet-key-status" style="width:100%;font-size:11.5px;color:#cbd5e1"></span>';
     row.parentElement.insertBefore(bar, row);
     const inp=document.getElementById("sdet-key-input");
+    const minp=document.getElementById("sdet-model-input");
+    const dl=document.getElementById("sdet-model-list");
+    const lbtn=document.getElementById("sdet-load-models");
     const st=document.getElementById("sdet-key-status");
-    const paint=()=>{
+    const paint=(msg)=>{
       const saved=(localStorage.getItem(K)||"").trim();
+      const mdl=(localStorage.getItem(M)||DEF).trim();
       inp.value=saved;
-      st.textContent=saved?"Key saved in this browser only (never pushed to GitHub).":"No key saved yet. Enter a free Google AI Studio key to enable Live Fetcher.";
+      minp.value=mdl;
+      st.textContent=msg || (saved
+        ? `Key saved in this browser only. Active model: ${mdl}`
+        : "No key saved yet. Enter a free Google AI Studio key to enable Live Fetcher.");
     };
-    document.getElementById("sdet-key-save").onclick=()=>{ localStorage.setItem(K, inp.value.trim()); paint(); };
-    document.getElementById("sdet-key-clear").onclick=()=>{ localStorage.removeItem(K); paint(); };
+    document.getElementById("sdet-key-save").onclick=()=>{
+      localStorage.setItem(K, inp.value.trim());
+      const mv=minp.value.trim();
+      if(mv) localStorage.setItem(M, mv); else localStorage.removeItem(M);
+      paint("Saved key and model in this browser only (never pushed to GitHub).");
+    };
+    document.getElementById("sdet-key-clear").onclick=()=>{
+      localStorage.removeItem(K);
+      localStorage.removeItem(M);
+      paint("Cleared saved key and reset model to default.");
+    };
+    lbtn.onclick=async()=>{
+      const k=(inp.value || localStorage.getItem(K) || "").trim();
+      if(!k){ st.textContent="Paste your API key first, then click Load Models."; return; }
+      localStorage.setItem(K, k);
+      lbtn.disabled=true;
+      st.textContent="Loading models available on your key...";
+      try{
+        const r=await fetch("https://generativelanguage.googleapis.com/v1beta/models?key="+encodeURIComponent(k));
+        if(!r.ok) throw new Error("HTTP "+r.status+": "+await r.text());
+        const data=await r.json();
+        const names=(data.models||[])
+          .filter(m=>(m.supportedGenerationMethods||[]).includes("generateContent"))
+          .map(m=>String(m.name||"").replace(/^models\//,""))
+          .filter(n=>n.includes("gemini"));
+        dl.innerHTML=names.map(n=>`<option value="${esc(n)}"></option>`).join("");
+        st.textContent=names.length
+          ? `Loaded ${names.length} models. Double-click the Model box to pick one, then click Save.`
+          : "No generateContent Gemini models returned for this key.";
+      }catch(e){
+        st.textContent="Model check failed: "+e.message;
+      }finally{
+        lbtn.disabled=false;
+      }
+    };
     paint();
   }
   const obs=new MutationObserver(mount);
